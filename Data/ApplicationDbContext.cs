@@ -11,6 +11,6 @@ public class ApplicationDbContext : DbContext
     }
 
     public DbSet<Candidate> Candidates => Set<Candidate>();
-
     public DbSet<Resume> Resumes => Set<Resume>();
+    public DbSet<ResumeEvaluation> ResumeEvaluations => Set<ResumeEvaluation>();
 }
