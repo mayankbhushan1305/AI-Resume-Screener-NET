@@ -8,26 +8,25 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Database configuration targeting local Sqlite instance
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-// Core security services initialization injection
 builder.Services.AddAntiforgery();
-
 builder.Services.AddHttpClient<GeminiService>(); 
 builder.Services.AddScoped<ResumeService>();
 
 var app = builder.Build();
 
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    db.Database.EnsureCreated();
+}
+
 app.UseDefaultFiles(); 
 app.UseStaticFiles();  
-
 app.UseAntiforgery();
 
-// ==========================================
-// STEP 1: Save Candidate Profile
-// ==========================================
 app.MapPost("/api/candidates", async (CandidateInput input, ApplicationDbContext db) =>
 {
     if (string.IsNullOrEmpty(input.Name) || string.IsNullOrEmpty(input.Email))
@@ -38,7 +37,7 @@ app.MapPost("/api/candidates", async (CandidateInput input, ApplicationDbContext
 
     if (candidate == null)
     {
-        candidate = new Candidate { Name = input.Name, Email = input.Email };
+        candidate = new Candidate { Name = input.Name, Email = input.Email, Phone = "" };
         db.Candidates.Add(candidate);
         await db.SaveChangesAsync();
     }
@@ -46,9 +45,6 @@ app.MapPost("/api/candidates", async (CandidateInput input, ApplicationDbContext
     return Results.Ok(new { id = candidate.Id });
 });
 
-// ==========================================
-// STEP 2: FormData Binary Upload & Real Text Extraction
-// ==========================================
 app.MapPost("/api/resumes/upload", async (HttpRequest request, ApplicationDbContext db) =>
 {
     if (!request.HasFormContentType)
@@ -63,7 +59,6 @@ app.MapPost("/api/resumes/upload", async (HttpRequest request, ApplicationDbCont
     if (!int.TryParse(form["candidateId"], out int candidateId))
         return Results.BadRequest("Missing candidate linkage references.");
 
-    // REAL PDF TEXT EXTRACTION ENGINE USING PDFPIG
     var extractedTextBuilder = new StringBuilder();
     try
     {
@@ -88,7 +83,6 @@ app.MapPost("/api/resumes/upload", async (HttpRequest request, ApplicationDbCont
         return Results.BadRequest("The uploaded PDF appears to be empty or contains non-scannable image text.");
     }
 
-    // Track baseline entity row records within the Resumes tracking snapshot table
     var resumeRecord = new Resume
     {
         CandidateId = candidateId,
@@ -98,7 +92,6 @@ app.MapPost("/api/resumes/upload", async (HttpRequest request, ApplicationDbCont
     };
     db.Resumes.Add(resumeRecord);
 
-    // Track baseline entity row records within the Evaluations evaluation model tracking matrix
     var evaluation = new ResumeEvaluation
     {
         CandidateId = candidateId,
@@ -113,9 +106,6 @@ app.MapPost("/api/resumes/upload", async (HttpRequest request, ApplicationDbCont
     return Results.Ok(new { resumeId = evaluation.Id });
 }).DisableAntiforgery();
 
-// ==========================================
-// STEP 3: Run AI Assessment 
-// ==========================================
 app.MapPost("/api/resumes/screen", async (ScreenInput input, ApplicationDbContext db, GeminiService gemini) =>
 {
     var evaluation = await db.ResumeEvaluations.FindAsync(input.ResumeId);
@@ -129,9 +119,6 @@ app.MapPost("/api/resumes/screen", async (ScreenInput input, ApplicationDbContex
     return Results.Ok(new { result = geminiResultJson });
 });
 
-// ==========================================
-// SIDEBAR WORKSPACE HISTORY ENDPOINTS (TYPO FIXED HERE)
-// ==========================================
 app.MapGet("/api/history", async (ApplicationDbContext db) =>
 {
     var history = await db.Candidates

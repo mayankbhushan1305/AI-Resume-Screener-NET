@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -11,59 +12,79 @@ namespace ResumeScreeningAPI.Services
         public GeminiService(HttpClient httpClient, IConfiguration configuration)
         {
             _httpClient = httpClient;
-            _apiKey = configuration["Gemini:ApiKey"] ?? throw new ArgumentNullException("Gemini API Key is missing.");
+            _apiKey = configuration["Gemini:ApiKey"] 
+                ?? throw new InvalidOperationException("Gemini API key is missing in appsettings.json.");
         }
 
         public async Task<string> ScreenResumeAsync(string resumeText, string jobDescription)
         {
-            var prompt = $@"
-            You are an expert Applicant Tracking System (ATS) screener. 
-            Analyze the following resume against the provided job description.
-            
-            Job Description:
-            {jobDescription}
+            var prompt = $@"You are an expert ATS (Applicant Tracking System) and Technical Recruiter.
+Evaluate the following resume against the provided job description.
 
-            Resume Content:
-            {resumeText}
+Provide a structured evaluation with:
+1. Match Percentage (0-100%) with brief reasoning
+2. Core Skills Found
+3. Missing Skills/Keywords
+4. Summary of Candidate Fit
 
-            Provide a professional evaluation including:
-            1. Match Percentage (0-100%)
-            2. Core Skills Found
-            3. Missing Skills/Keywords
-            4. Summary of Candidate Fit";
+Job Description:
+{jobDescription}
+
+Resume Content:
+{resumeText}";
 
             var requestBody = new
             {
                 contents = new[]
                 {
-                    new { parts = new[] { new { text = prompt } } }
+                    new
+                    {
+                        parts = new[]
+                        {
+                            new { text = prompt }
+                        }
+                    }
                 }
             };
 
-            var jsonRequest = JsonSerializer.Serialize(requestBody);
-            var content = new StringContent(jsonRequest, Encoding.UTF8, "application/json");
-            
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={_apiKey}";
+            var jsonContent = JsonSerializer.Serialize(requestBody);
 
-            var response = await _httpClient.PostAsync(url, content);
-            
-            if (!response.IsSuccessStatusCode)
+            string[] models = { "gemini-2.5-flash", "gemini-3.5-flash-lite" };
+
+            foreach (var model in models)
             {
-                var errorDetails = await response.Content.ReadAsStringAsync();
-                return $"Error communicating with AI service: {response.StatusCode} - {errorDetails}";
+                for (int attempt = 1; attempt <= 2; attempt++)
+                {
+                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={_apiKey}";
+                    using var content = new StringContent(jsonContent, Encoding.UTF8, "application/json");
+                    var response = await _httpClient.PostAsync(url, content);
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        var responseString = await response.Content.ReadAsStringAsync();
+                        using var doc = JsonDocument.Parse(responseString);
+                        return doc.RootElement
+                            .GetProperty("candidates")[0]
+                            .GetProperty("content")
+                            .GetProperty("parts")[0]
+                            .GetProperty("text")
+                            .GetString() ?? "No evaluation returned.";
+                    }
+
+                    if (response.StatusCode == HttpStatusCode.ServiceUnavailable ||
+                        response.StatusCode == HttpStatusCode.TooManyRequests ||
+                        response.StatusCode == HttpStatusCode.NotFound)
+                    {
+                        await Task.Delay(1500 * attempt);
+                        continue;
+                    }
+
+                    var errorBody = await response.Content.ReadAsStringAsync();
+                    return $"Error communicating with AI service: {response.StatusCode} - {errorBody}";
+                }
             }
 
-            var jsonResponse = await response.Content.ReadAsStringAsync();
-            
-            using var doc = JsonDocument.Parse(jsonResponse);
-            var extractedResult = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts")[0]
-                .GetProperty("text")
-                .GetString();
-
-            return extractedResult ?? "Failed to parse AI screening summary.";
+            return "AI service is temporarily overloaded across all models. Please try again in a few seconds.";
         }
     }
 }
